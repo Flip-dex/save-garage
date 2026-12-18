@@ -33,9 +33,28 @@ const clamp = (v, lo, hi) => (Number.isFinite(v) ? (v < lo ? lo : v > hi ? hi : 
 export const BODY_MIN = 0.80;
 export const BODY_MAX = 1.34;
 
+// The parents bodyPose assumes when it is not told the model's own (parentOf): each region's bone under the region it
+// grows out of. The real character models may hang their bones differently (in the game's skeleton SKEL_Spine_Root
+// and SKEL_Pelvis are siblings under SKEL_ROOT, and the neck and clavicles hang off the top spine bone), so app.js
+// passes the loaded model's own parents and this map is only the fallback.
+export const ASSUMED_PARENT = Object.freeze({
+  SKEL_Spine_Root: 'SKEL_Pelvis', SKEL_Spine1: 'SKEL_Spine_Root', SKEL_Spine2: 'SKEL_Spine1',
+  SKEL_Neck0: 'SKEL_Spine2', SKEL_Head: 'SKEL_Neck0',
+  SKEL_L_Clavicle: 'SKEL_Spine2', SKEL_R_Clavicle: 'SKEL_Spine2',
+  SKEL_L_UpperArm: 'SKEL_L_Clavicle', SKEL_R_UpperArm: 'SKEL_R_Clavicle',
+  SKEL_L_Forearm: 'SKEL_L_UpperArm', SKEL_R_Forearm: 'SKEL_R_UpperArm',
+  SKEL_L_Hand: 'SKEL_L_Forearm', SKEL_R_Hand: 'SKEL_R_Forearm',
+  SKEL_L_Thigh: 'SKEL_Pelvis', SKEL_R_Thigh: 'SKEL_Pelvis',
+  SKEL_L_Calf: 'SKEL_L_Thigh', SKEL_R_Calf: 'SKEL_R_Thigh',
+  SKEL_L_Foot: 'SKEL_L_Calf', SKEL_R_Foot: 'SKEL_R_Calf',
+});
+
 // A body shape for viewer3d's setPose, from the Body slider amounts. regions: {sliderName: amount}. Returns
 // {bones: {boneName: {s: [x, y, z]}}} with only the bones that move; an untouched region is left out (rest pose).
-export function bodyPose(regions) {
+// parentOf (optional): boneName -> the name of its parent bone in the loaded model, or null/'' at the top. With it each
+// bone's local scale is taken over the girth its real parent chain already carries, so a region's size never leaks into
+// a bone that does not hang from it (e.g. the hips into the whole upper body). Without it, ASSUMED_PARENT.
+export function bodyPose(regions, parentOf) {
   regions = regions || {};
   const w = n => clamp(regions[n] ?? 0, -1, 1);       // Weight / Chest / Hip axes, -1 to +1
   const m = n => clamp(regions[n] ?? 0, 0, 1);        // Muscle axes, 0 to 1
@@ -64,34 +83,31 @@ export function bodyPose(regions) {
     + 0.05 * p('Butt: shape') + 0.05 * w('Weight: butt'));
   const calf = F(1 + 0.15 * w('Weight: calf') + 0.14 * m('Muscle: calf'));
 
-  const bones = {};
-  // local = this region's world girth over its parent's; skip a bone that would sit at its parent's size (no change
-  // from rest down this chain), so an untouched region never writes a bone
-  const set = (name, world, parentWorld) => {
-    const local = world / parentWorld;
-    if (!Number.isFinite(local) || Math.abs(local - 1) < 1e-3) return;
-    bones[name] = {s: [local, local, local]};
+  // the world girth each mapped bone should have. Trunk, bottom to top: pelvis (hips), the lower spine (belly), the mid
+  // spine (waist), the upper spine (chest); the spine bones above inherit the chest, so it reaches the clavicles and
+  // neck. The head, hands and feet are held at their own size (1).
+  const world = {SKEL_Pelvis: hip, SKEL_Spine_Root: lowBelly, SKEL_Spine1: waist, SKEL_Spine2: chest,
+    SKEL_Neck0: neck, SKEL_Head: 1};
+  for (const s of ['L', 'R']) Object.assign(world, {
+    [`SKEL_${s}_Clavicle`]: shoulder, [`SKEL_${s}_UpperArm`]: upperArm, [`SKEL_${s}_Forearm`]: forearm, [`SKEL_${s}_Hand`]: 1,
+    [`SKEL_${s}_Thigh`]: thigh, [`SKEL_${s}_Calf`]: calf, [`SKEL_${s}_Foot`]: 1});
+
+  // the girth a bone already carries from above: that of its nearest ancestor this shape sets (bones in between are
+  // left at rest, so they pass it on unchanged), or 1 when none of its ancestors is set
+  const up = typeof parentOf === 'function' ? parentOf : n => ASSUMED_PARENT[n] || null;
+  const inherited = name => {
+    let p = up(name);
+    for (let n = 0; p && n < 64; n++, p = up(p)) if (Object.hasOwn(world, p)) return world[p];
+    return 1;
   };
-  // trunk, bottom to top: pelvis (hips), the lower spine (belly), the mid spine (waist), the upper spine (chest). The
-  // spine bones above the one set here inherit its size, so the chest size reaches the clavicles and neck that hang off
-  // the top of the spine, whichever spine bone that is.
-  set('SKEL_Pelvis', hip, 1);
-  set('SKEL_Spine_Root', lowBelly, hip);
-  set('SKEL_Spine1', waist, lowBelly);
-  set('SKEL_Spine2', chest, waist);
-  // neck over the chest, and the head held at its own size over the neck
-  set('SKEL_Neck0', neck, chest);
-  set('SKEL_Head', 1, neck);
-  // both sides: shoulder off the chest, the arm down from it, and the hand held at its own size; the leg down from the
-  // hip, and the foot held at its own size
-  for (const s of ['L', 'R']) {
-    set(`SKEL_${s}_Clavicle`, shoulder, chest);
-    set(`SKEL_${s}_UpperArm`, upperArm, shoulder);
-    set(`SKEL_${s}_Forearm`, forearm, upperArm);
-    set(`SKEL_${s}_Hand`, 1, forearm);
-    set(`SKEL_${s}_Thigh`, thigh, hip);
-    set(`SKEL_${s}_Calf`, calf, thigh);
-    set(`SKEL_${s}_Foot`, 1, calf);
+
+  // local = this bone's world girth over what it inherits; skip a bone that would sit at that size (no change from rest
+  // down this chain), so an untouched region never writes a bone
+  const bones = {};
+  for (const [name, w] of Object.entries(world)) {
+    const local = w / inherited(name);
+    if (!Number.isFinite(local) || Math.abs(local - 1) < 1e-3) continue;
+    bones[name] = {s: [local, local, local]};
   }
   return {bones};
 }

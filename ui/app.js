@@ -9356,6 +9356,12 @@
     }
     return out;
   }
+  // the loaded body's own skeleton, for bodyPose: a bone's parent bone by name ('' at the top), so the slider shape is
+  // laid over the bones as the model hangs them (the spine and the pelvis are siblings in the game's skeleton)
+  function b3dParents() {
+    const bones = B3.viewer?.base?.bones;
+    return name => { const p = bones?.get(name)?.parent; return p?.isBone ? p.name : ''; };
+  }
   // the model the Wardrobe 3D view loads for this character's current state (w3dApply's own choice): the game outfit
   // the character is wearing now (outfits.py 'worn'), when the assets carry its whole baked look (w3dLook, HD only). So
   // a character wearing a look / NPC swap the assets know gets that look's own body sculpted, matching the Wardrobe
@@ -9437,7 +9443,7 @@
     const look = b3dLook(who), key = `${who}|${q}|${look}`;
     B3.want = {who, q, look, key};
     // already on this character, quality and look: re-shape from the sliders now, live, with no reload
-    if (B3.viewer?.renderer && B3.key === key && B3_POSE) { B3.viewer.setPose(B3_POSE(b3dRegions(who))); b3dMarks(); return; }
+    if (B3.viewer?.renderer && B3.key === key && B3_POSE) { B3.viewer.setPose(B3_POSE(b3dRegions(who), b3dParents())); b3dMarks(); return; }
     if (B3.run) return;                                      // a load is under way; it takes B3.want when it is free
     B3.run = (async () => {
       for (let n = 0; n < 6 && B3.host && B3.want && B3.want.key !== B3.key; n++) {
@@ -9464,7 +9470,7 @@
           if (!B3.viewer.renderer) { done(); break; }
           // the slider body shape, then the game's relaxed standing pose over it, then bind the idle rig to that pose so
           // the breathing turns the bones on top (the same layering the Wardrobe uses: setPose shape, setStance stance, idle)
-          B3.viewer.setPose(B3_POSE(b3dRegions(want.who)), false);
+          B3.viewer.setPose(B3_POSE(b3dRegions(want.who), b3dParents()), false);
           b3dStance(want.who);
           b3dIdleBind();
           if (!B3.framed) { B3.viewer.frame(); B3.framed = true; } else B3.viewer.render();
@@ -9481,7 +9487,7 @@
     })();
   }
   // the body follows a slider while it is dragged (the input handler): a reshape on the real mesh, no reload
-  function b3dLive(who) { if (B3_POSE && B3.viewer?.renderer && B3.who === who && ['lucia', 'jason'].includes(who)) B3.viewer.setPose(B3_POSE(b3dRegions(who))); }
+  function b3dLive(who) { if (B3_POSE && B3.viewer?.renderer && B3.who === who && ['lucia', 'jason'].includes(who)) B3.viewer.setPose(B3_POSE(b3dRegions(who), b3dParents())); }
   // the preview's buttons: open or close it, the view controls (turn, zoom, reset) and the turntable
   function onBody3d(a, b) {
     const who = ['lucia', 'jason'].includes(b.dataset.who) ? b.dataset.who : S.wd.who === 'jason' ? 'jason' : 'lucia';
